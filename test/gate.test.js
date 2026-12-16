@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -182,4 +183,17 @@ test("one address cannot hammer registration and sign-in", async () => {
   assert.equal(statuses[29], 400);
   assert.equal(statuses[30], 429);
   assert.equal((await call("/authorize?response_type=token", { method: "GET", ip: "10.0.2.2" })).status, 400);
+});
+
+test("a token file from before hashing keeps working and is rewritten without the tokens", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yachtime-old-"));
+  const file = path.join(dir, "oauth.json");
+  const live = { email: "a@example.com", sessionId: "s1", clientId: "c1", scope: "mcp", expiresAt: Date.now() + 60_000 };
+  fs.writeFileSync(file, JSON.stringify({ clients: {}, sessions: { s1: { email: "a@example.com" } }, tokens: { "old-access-token": live }, refreshes: { "old-refresh-token": live } }));
+  const script = `const o = await import(${JSON.stringify(path.resolve("src/oauth.js"))}); process.stdout.write(String(Boolean(o.lookupAccessToken("old-access-token"))));`;
+  const run = () => execFileSync(process.execPath, ["--input-type=module", "-e", script], { env: { ...process.env, YACHTIME_STATE_DIR: dir }, encoding: "utf8" });
+  assert.equal(run(), "true");
+  assert.doesNotMatch(fs.readFileSync(file, "utf8"), /old-(access|refresh)-token/);
+  assert.equal(run(), "true");
+  fs.rmSync(dir, { recursive: true, force: true });
 });

@@ -57,7 +57,7 @@ test("nothing ticked on the summary: no payment is sent and the hold is released
 });
 
 test("a failed or refused payment step releases the hold", async () => {
-  for (const goPay of [{ error: "<b>declined</b>" }, { requiredPacks: { description: "pack needed" } }, "<html>oops</html>"]) {
+  for (const goPay of [{ error: "<b>declined</b>" }, { requiredPacks: { description: "pack needed" } }]) {
     const calls = fakeSite({ GetSiteBookingFields: FIELDS, BookEvent: { order: 79 }, "/Sum/79": item("ec1", true), GoPay: goPay, RemoveEvents: {} });
     await assert.rejects(api.bookSailing(slot));
     assert.ok(calls.some((p) => p.includes("RemoveEvents")), JSON.stringify(goPay));
@@ -71,13 +71,15 @@ test("a sailing that needs payment keeps its hold and returns the payment link",
   assert.ok(!calls.some((p) => p.includes("RemoveEvents")));
 });
 
-test("a pay step that never answers is reported as unknown and keeps the hold", async () => {
+test("a pay step with no clear answer is reported as unknown and keeps the hold", async () => {
   const timeout = () => { throw new DOMException("The operation timed out", "TimeoutError"); };
-  const calls = fakeSite({ GetSiteBookingFields: FIELDS, BookEvent: { order: 81 }, "/Sum/81": item("ec1", true), GoPay: timeout, RemoveEvents: {} });
-  const result = await api.bookSailing(slot);
-  assert.deepEqual([result.booked, result.outcomeUnknown, result.orderId], [null, true, "81"]);
-  assert.match(result.message, /yachtime_my_bookings/);
-  assert.ok(!calls.some((p) => p.includes("RemoveEvents")));
+  for (const goPay of [timeout, "<html>oops</html>"]) {
+    const calls = fakeSite({ GetSiteBookingFields: FIELDS, BookEvent: { order: 81 }, "/Sum/81": item("ec1", true), GoPay: goPay, RemoveEvents: {} });
+    const result = await api.bookSailing(slot);
+    assert.deepEqual([result.booked, result.outcomeUnknown, result.orderId], [null, true, "81"]);
+    assert.match(result.message, /yachtime_my_bookings/);
+    assert.ok(!calls.some((p) => p.includes("RemoveEvents")));
+  }
 });
 
 test("a success reply without the no-payment flag still counts as booked", async () => {

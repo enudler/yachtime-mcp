@@ -291,22 +291,19 @@ export async function bookSailing({ serviceId, date, eventId = "", eventTypeId =
         if (e.notLoggedIn) throw e;
         return null;
       });
-      if (!payHttp) {
+      let payRes;
+      try {
+        if (payHttp && payHttp.status < 500) payRes = JSON.parse(payHttp.text);
+      } catch {}
+      if (!payRes) {
         return {
           booked: null,
           outcomeUnknown: true,
           bookingId: null,
           orderId,
           summaryUrl,
-          message: "YachTime did not answer the final step, so the sailing may or may not be booked. Check yachtime_my_bookings before trying again.",
+          message: "YachTime gave no clear answer to the final step, so the sailing may or may not be booked. Check yachtime_my_bookings before trying again.",
         };
-      }
-
-      let payRes;
-      try {
-        payRes = JSON.parse(payHttp.text);
-      } catch {
-        throw new Error(`Unexpected response from /Payment/GoPay: ${clean(payHttp.text).slice(0, 300)}`);
       }
       if (payRes.goLogin !== undefined) throw new Error("YachTime session expired during checkout — please re-authenticate.");
       if (payRes.error !== undefined) throw new Error(stripHtml(String(payRes.error)));

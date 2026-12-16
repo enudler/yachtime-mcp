@@ -31,12 +31,18 @@ const esc = (s) =>
 // Keys come from callers (bearer tokens, client ids): without a prototype, "constructor" is not a key.
 const lookup = (saved) => Object.assign(Object.create(null), saved);
 
+const tokenKey = (token) => crypto.createHash("sha256").update(String(token)).digest("hex");
+
+// Files written before tokens were hashed hold the tokens themselves, which are never 64 hex characters.
+const hashedKeys = (saved = {}) =>
+  lookup(Object.fromEntries(Object.entries(saved).map(([k, v]) => [/^[0-9a-f]{64}$/.test(k) ? k : tokenKey(k), v])));
+
 function loadStore() {
   let p = {};
   try {
     p = JSON.parse(fs.readFileSync(OAUTH_FILE, "utf8"));
   } catch {}
-  return { clients: lookup(p.clients), sessions: lookup(p.sessions), tokens: lookup(p.tokens), refreshes: lookup(p.refreshes) };
+  return { clients: lookup(p.clients), sessions: lookup(p.sessions), tokens: hashedKeys(p.tokens), refreshes: hashedKeys(p.refreshes) };
 }
 
 const store = loadStore();
@@ -61,6 +67,8 @@ function saveStore() {
   pruneStore();
   yt.atomicWriteJson(OAUTH_FILE, store);
 }
+// Rewrites a file that still holds tokens from before they were hashed.
+if (fs.existsSync(OAUTH_FILE)) saveStore();
 
 // Ephemeral in-memory maps for in-progress login flows and one-time auth codes
 const flows = new Map();
@@ -268,10 +276,10 @@ function renderCodeStep(flowId, { email, info = "", error = "" } = {}) {
 
 /** Look up a valid OAuth access token and return its bound YachTime session. */
 export function lookupAccessToken(token) {
-  const rec = store.tokens[token];
+  const rec = store.tokens[tokenKey(token)];
   if (!rec) return null;
   if (Date.now() > rec.expiresAt) {
-    delete store.tokens[token];
+    delete store.tokens[tokenKey(token)];
     saveStore();
     return null;
   }
@@ -553,14 +561,14 @@ export async function handleOAuthRequest(req, res, url) {
         const refresh_token = rand(32);
         const now = Date.now();
         store.sessions[sessionId] = rec.session;
-        store.tokens[access_token] = {
+        store.tokens[tokenKey(access_token)] = {
           email: rec.session.email,
           sessionId,
           clientId: rec.clientId,
           scope: rec.scope,
           expiresAt: now + ACCESS_TTL_SEC * 1000,
         };
-        store.refreshes[refresh_token] = {
+        store.refreshes[tokenKey(refresh_token)] = {
           email: rec.session.email,
           sessionId,
           clientId: rec.clientId,
@@ -579,7 +587,7 @@ export async function handleOAuthRequest(req, res, url) {
       }
 
       if (params.grant_type === "refresh_token") {
-        const rec = store.refreshes[params.refresh_token];
+        const rec = store.refreshes[tokenKey(params.refresh_token)];
         if (!rec || Date.now() > rec.expiresAt) {
           sendJson(res, 400, { error: "invalid_grant", error_description: "Refresh token is invalid or expired" });
           return true;
@@ -593,7 +601,7 @@ export async function handleOAuthRequest(req, res, url) {
           return true;
         }
         const access_token = rand(32);
-        store.tokens[access_token] = {
+        store.tokens[tokenKey(access_token)] = {
           email: rec.email,
           sessionId: rec.sessionId,
           clientId: rec.clientId,
