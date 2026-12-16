@@ -1,0 +1,17 @@
+services:
+  yachtime-mcp:
+    build: .
+    restart: unless-stopped
+    environment:
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
+      ALLOWED_EMAILS: ${ALLOWED_EMAILS:-}
+      YACHTIME_ALLOW_BOOKING: ${YACHTIME_ALLOW_BOOKING:-0}
+      YACHTIME_ALLOW_RAW_POST: ${YACHTIME_ALLOW_RAW_POST:-0}
+    volumes:
+      - yachtime-data:/data
+    ports:
+      - "127.0.0.1:3000:3000"
+
+volumes:
+  yachtime-data:

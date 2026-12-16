@@ -1,0 +1,23 @@
+{
+  "name": "yachtime-mcp",
+  "version": "0.3.0",
+  "description": "MCP server for the YachTime (yoman.co.il) sailing club scheduling system",
+  "license": "MIT",
+  "type": "module",
+  "main": "src/index.js",
+  "bin": {
+    "yachtime-mcp": "src/index.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "start:server": "MCP_TRANSPORT=http node src/index.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^4.6.7"
+  }
+}
