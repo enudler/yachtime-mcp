@@ -64,6 +64,10 @@ test("clubPath keeps reads inside the club's own pages", () => {
   assert.throws(() => client.clubPath("/Payment/GoPay"), /club's own pages/);
   assert.throws(() => client.clubPath("/YachTime/../Payment/GoPay"), /club's own pages/);
   assert.throws(() => client.clubPath("/OtherClub"), /club's own pages/);
+  for (const sneaky of ["/YachTime/..%2fPayment/GoPay", "/YachTime/..%5CPayment", "/YachTime/..%252fPayment"]) {
+    assert.throws(() => client.clubPath(sneaky), /Encoded slashes/, sneaky);
+  }
+  assert.throws(() => client.clubPath("/YachTime\\..\\Payment/GoPay"), /club's own pages/);
   assert.throws(() => client.clubPath("https://evil.com/YachTime"), /Only yoman\.co\.il/);
 });
 

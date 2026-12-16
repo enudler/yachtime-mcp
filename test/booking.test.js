@@ -9,7 +9,7 @@ process.env.YACHTIME_STATE_DIR = tmpDir;
 test.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
 const api = await import("../src/api.js");
-const { confirmed } = await import("../src/server.js");
+const { confirmed, bookingPreview, cancelPreview } = await import("../src/server.js");
 
 const FIELDS = `<input id="tb_Name" value="Test Member"><input id="tb_Email" value="member@example.com"><input id="tb_Mobile" value="">`;
 const item = (ecID, ticked) =>
@@ -57,7 +57,7 @@ test("nothing ticked on the summary: no payment is sent and the hold is released
 });
 
 test("a failed or refused payment step releases the hold", async () => {
-  for (const goPay of [() => { throw new Error("timeout"); }, { error: "<b>declined</b>" }, { requiredPacks: { description: "pack needed" } }, "<html>oops</html>"]) {
+  for (const goPay of [{ error: "<b>declined</b>" }, { requiredPacks: { description: "pack needed" } }, "<html>oops</html>"]) {
     const calls = fakeSite({ GetSiteBookingFields: FIELDS, BookEvent: { order: 79 }, "/Sum/79": item("ec1", true), GoPay: goPay, RemoveEvents: {} });
     await assert.rejects(api.bookSailing(slot));
     assert.ok(calls.some((p) => p.includes("RemoveEvents")), JSON.stringify(goPay));
@@ -69,6 +69,65 @@ test("a sailing that needs payment keeps its hold and returns the payment link",
   const result = await api.bookSailing(slot);
   assert.deepEqual([result.booked, result.paymentRequired, result.paymentUrl], [false, true, "https://pay.example/1"]);
   assert.ok(!calls.some((p) => p.includes("RemoveEvents")));
+});
+
+test("a pay step that never answers is reported as unknown and keeps the hold", async () => {
+  const timeout = () => { throw new DOMException("The operation timed out", "TimeoutError"); };
+  const calls = fakeSite({ GetSiteBookingFields: FIELDS, BookEvent: { order: 81 }, "/Sum/81": item("ec1", true), GoPay: timeout, RemoveEvents: {} });
+  const result = await api.bookSailing(slot);
+  assert.deepEqual([result.booked, result.outcomeUnknown, result.orderId], [null, true, "81"]);
+  assert.match(result.message, /yachtime_my_bookings/);
+  assert.ok(!calls.some((p) => p.includes("RemoveEvents")));
+});
+
+test("a success reply without the no-payment flag still counts as booked", async () => {
+  fakeSite({ GetSiteBookingFields: FIELDS, BookEvent: { order: 82 }, "/Sum/82": item("ec1", true), GoPay: { success: "/YachTime/Event/00000000-0000-4000-8000-000000000003" } });
+  const result = await api.bookSailing(slot);
+  assert.deepEqual([result.booked, result.bookingId], [true, "00000000-0000-4000-8000-000000000003"]);
+});
+
+test("an order summary that fails to load names the order and sends no payment", async () => {
+  const calls = fakeSite({ GetSiteBookingFields: FIELDS, BookEvent: { order: 83 }, "/Sum/83": () => { throw new Error("socket hang up"); } });
+  await assert.rejects(api.bookSailing(slot), /order 83.*may stay held.*Sum\/83/);
+  assert.ok(!calls.some((p) => p.includes("GoPay")));
+});
+
+const SERVICES = `<a id="s-titleRef" tati="svc1" s-title="Private sail" s-duration="180" prc="250">`;
+const OPENINGS = `<input id="timePVsDate" value="01/07/2027">
+  <div class="clearfix eventItem" tati="ev1"><a onclick="selectEvent('ev1', '10')">Guided sail 10:00</a></div>
+  <button onclick="updateTime(420,'boat1', 'Seagull', '',false)">07:00</button>`;
+
+test("the booking preview shows the boat, date and time, and fails when the sailing is not open", async () => {
+  fakeSite({ getServices: SERVICES, GetTimeSelection: OPENINGS });
+  const preview = await bookingPreview(slot);
+  assert.deepEqual([preview.service, preview.date, preview.time, preview.boat], ["Private sail", "2027-01-07", "07:00", "Seagull"]);
+  assert.match((await bookingPreview({ serviceId: "svc1", date: "2027-01-07", eventId: "ev1" })).event, /Guided sail 10:00/);
+
+  await assert.rejects(bookingPreview({ ...slot, resourceId: "boat2" }), /No such open sailing/);
+  await assert.rejects(bookingPreview({ ...slot, timeMinutes: 480 }), /No such open sailing/);
+  await assert.rejects(bookingPreview({ serviceId: "svc1", date: "2027-01-07", eventId: "ev9" }), /No such open sailing/);
+  await assert.rejects(bookingPreview({ ...slot, date: "2027-01-06" }), /No such open sailing/, "the site showed a later day");
+  await assert.rejects(bookingPreview({ serviceId: "svc1", eventId: "ev1" }), /date .* is required/);
+
+  fakeSite({ getServices: SERVICES, GetTimeSelection: OPENINGS.replace(/<input[^>]*>/, "") });
+  assert.match((await bookingPreview({ serviceId: "svc1", date: "2027-01-07", eventId: "ev1" })).event, /Guided sail/, "events are matched by id alone");
+  await assert.rejects(bookingPreview({ ...slot, serviceId: "nope" }), /Unknown serviceId/);
+});
+
+test("the cancel preview shows the booking, and fails when the id is not one of the member's bookings", async () => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  const months = [];
+  fakeSite({
+    getContactEvents: (init) => {
+      months.push(new URLSearchParams(init.body).get("month"));
+      return months.length === 2 ? `<div class="clearfix eventItem"><a href="/YachTime/Event/${id}">07.01 Private sail Seagull</a></div>` : "<div>none</div>";
+    },
+  });
+  assert.deepEqual(await cancelPreview({ bookingId: id.toUpperCase() }), { action: "cancel", bookingId: id.toUpperCase(), booking: "07.01 Private sail Seagull" });
+  assert.equal(months.length, 2);
+
+  fakeSite({ getContactEvents: "<div>none</div>" });
+  await assert.rejects(cancelPreview({ bookingId: "00000000-0000-4000-8000-00000000dead" }), /No booking with this id/);
 });
 
 test("booking and cancelling need the switch, then a preview, then its one-time code", async () => {

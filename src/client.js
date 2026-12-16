@@ -84,6 +84,8 @@ const CLUB_ROOTS = ["yachtime", SITE_ID.toLowerCase(), SITE_GUID];
 export function clubPath(urlPath) {
   const { pathname, search } = new URL(resolveAllowedUrl(urlPath));
   if (!CLUB_ROOTS.includes(pathname.split("/")[1].toLowerCase())) throw new Error("Only the club's own pages (under /YachTime) can be read");
+  // The site may decode these after the check above, landing outside the club's pages.
+  if (/%2f|%5c|%25/i.test(pathname)) throw new Error("Encoded slashes are not allowed in the path");
   return pathname + search;
 }
 
@@ -131,9 +133,12 @@ async function http(method, urlPath, { form, headers = {} } = {}) {
 
 function checkAuth(r) {
   if (/\/Login\b/i.test(r.url) || r.status === 401 || r.status === 403) {
-    throw new Error(
-      "Not logged in or session expired. Re-authenticate via OAuth, or call yachtime_request_login_code " +
-        "then yachtime_verify_login_code with the code you receive.",
+    throw Object.assign(
+      new Error(
+        "Not logged in or session expired. Re-authenticate via OAuth, or call yachtime_request_login_code " +
+          "then yachtime_verify_login_code with the code you receive.",
+      ),
+      { notLoggedIn: true },
     );
   }
   return r;
@@ -157,14 +162,45 @@ export async function requestLoginCode(email) {
   return res.hasPass ? "A code was already sent recently; use that one." : "A one-time code was emailed to " + email;
 }
 
+const MAX_WRONG_CODES = 5;
+const WRONG_CODE_WINDOW_MS = 15 * 60 * 1000;
+const MAX_TRACKED_EMAILS = 5000;
+// Per email, not per sign-in attempt: the site accepts the same code across attempts.
+const wrongCodes = new Map();
+
+function codeAttempt(email) {
+  const now = Date.now();
+  for (const [k, v] of wrongCodes) if (now > v.resetAt) wrongCodes.delete(k);
+  const entry = wrongCodes.get(email) ?? { count: 0, resetAt: now + WRONG_CODE_WINDOW_MS };
+  // A full map refuses new emails; evicting one would hand its guesses back.
+  if (entry.count >= MAX_WRONG_CODES || (!wrongCodes.has(email) && wrongCodes.size >= MAX_TRACKED_EMAILS)) {
+    throw Object.assign(new Error("Too many wrong codes. Wait 15 minutes, then request a new code."), { locked: true });
+  }
+  wrongCodes.set(email, entry);
+  return entry;
+}
+
 export async function verifyLoginCode(code) {
   const ctx = getCtx();
   if (!ctx.state.email) throw new Error("Call yachtime_request_login_code first.");
-  const r = await http("POST", `/Site/${SITE_ID}/GoLogin`, {
-    form: { tkn: ctx.state.tGuid ?? "", siteID: SITE_ID, identifier: ctx.state.email, tempPass: code, loginType: 2 },
-  });
-  const res = parseJsonResponse(r.text, "verifyLoginCode");
-  if (res.error !== undefined) throw new Error(stripHtml(String(res.error)));
+  const attempt = codeAttempt(String(ctx.state.email).toLowerCase());
+  // Counted before the request so parallel guesses cannot all slip under the limit.
+  attempt.count++;
+  let res;
+  try {
+    const r = await http("POST", `/Site/${SITE_ID}/GoLogin`, {
+      form: { tkn: ctx.state.tGuid ?? "", siteID: SITE_ID, identifier: ctx.state.email, tempPass: code, loginType: 2 },
+    });
+    if (r.status >= 500) throw new Error(`YachTime is not answering (HTTP ${r.status}). Try again.`);
+    res = parseJsonResponse(r.text, "verifyLoginCode");
+  } catch (e) {
+    attempt.count--;
+    throw e;
+  }
+  if (res.error !== undefined) {
+    throw Object.assign(new Error(stripHtml(String(res.error))), { locked: attempt.count >= MAX_WRONG_CODES });
+  }
+  attempt.count--;
   delete ctx.state.awaitingCode;
   ctx.save();
   return "Logged in as " + ctx.state.email;

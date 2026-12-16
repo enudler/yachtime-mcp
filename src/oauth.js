@@ -10,7 +10,6 @@ const FLOW_TTL_MS = 10 * 60 * 1000; // 10 min
 const CODE_TTL_MS = 5 * 60 * 1000; // 5 min
 const MAX_EPHEMERAL = 500;
 const MAX_CLIENTS = 200;
-const MAX_CODE_ATTEMPTS = 5;
 const ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
 const MAX_REQUESTS_PER_IP = 30;
 
@@ -73,8 +72,7 @@ function pruneEphemeral() {
   for (const [k, v] of codes) if (now > v.expiresAt) codes.delete(k);
 }
 
-// Fixed-window counters: wrong codes per email (the same code can be valid across sign-in attempts, so the
-// count is per email, not per attempt), and sign-in or registration requests per caller address.
+// Fixed-window counters of sign-in and registration requests per caller address.
 const attempts = new Map();
 
 function overLimit(key, max) {
@@ -86,9 +84,20 @@ function overLimit(key, max) {
   return ++entry.count > max;
 }
 
-// ponytail: trusts the proxy's header for the caller address; the per-email cap below does not depend on it.
-const callerAddress = (req) =>
-  req.headers["cf-connecting-ip"] || String(req.headers["x-forwarded-for"] ?? "").split(",")[0].trim() || req.socket?.remoteAddress || "unknown";
+const callerAddress = (req) => {
+  const trusted = process.env.CLIENT_IP_HEADER?.toLowerCase();
+  return (trusted && String(req.headers[trusted] ?? "").split(",")[0].trim()) || req.socket?.remoteAddress || "unknown";
+};
+
+/** The oldest client that nobody is signed in with or signing in with right now. */
+function evictableClient() {
+  const now = Date.now();
+  const inUse = new Set([...flows.values(), ...codes.values()].map((f) => f.clientId));
+  for (const t of [...Object.values(store.tokens), ...Object.values(store.refreshes)]) if (now <= t.expiresAt) inUse.add(t.clientId);
+  return Object.keys(store.clients)
+    .filter((id) => !inUse.has(id))
+    .sort((a, b) => store.clients[a].client_id_issued_at - store.clients[b].client_id_issued_at)[0];
+}
 
 function capMap(map) {
   while (map.size >= MAX_EPHEMERAL) {
@@ -356,9 +365,13 @@ export async function handleOAuthRequest(req, res, url) {
         token_endpoint_auth_method: authMethod,
         client_id_issued_at: Math.floor(Date.now() / 1000),
       };
-      const ids = Object.keys(store.clients);
-      if (ids.length >= MAX_CLIENTS) {
-        delete store.clients[ids.sort((a, b) => store.clients[a].client_id_issued_at - store.clients[b].client_id_issued_at)[0]];
+      if (Object.keys(store.clients).length >= MAX_CLIENTS) {
+        const evict = evictableClient();
+        if (!evict) {
+          sendJson(res, 503, { error: "temporarily_unavailable", error_description: "Too many registered clients" });
+          return true;
+        }
+        delete store.clients[evict];
       }
       store.clients[client_id] = record;
       saveStore();
@@ -459,14 +472,6 @@ export async function handleOAuthRequest(req, res, url) {
         sendHtml(res, 400, renderCodeStep(params.flow_id, { email: flow.session.email, error: "Please enter the numeric code from your email." }));
         return true;
       }
-      const tooMany = () => {
-        flows.delete(params.flow_id);
-        sendHtml(res, 429, renderPage({ title: "Too many attempts", body: "<h1>Too many wrong codes</h1><p class='sub'>Wait a few minutes, then start connecting again from your app.</p>" }));
-        return true;
-      };
-      const emailKey = `otp:${String(flow.session.email).toLowerCase()}`;
-      const wrong = attempts.get(emailKey);
-      if (wrong?.count >= MAX_CODE_ATTEMPTS && Date.now() <= wrong.resetAt) return tooMany();
       try {
         await yt.runWithSession(flow.session, null, () => yt.verifyLoginCode(otp));
         flows.delete(params.flow_id);
@@ -488,7 +493,11 @@ export async function handleOAuthRequest(req, res, url) {
         res.writeHead(302, { Location: redir.toString(), "Cache-Control": "no-store" });
         res.end();
       } catch (e) {
-        if (overLimit(emailKey, MAX_CODE_ATTEMPTS - 1)) return tooMany();
+        if (e?.locked) {
+          flows.delete(params.flow_id);
+          sendHtml(res, 429, renderPage({ title: "Too many attempts", body: "<h1>Too many wrong codes</h1><p class='sub'>Wait 15 minutes, then start connecting again from your app.</p>" }));
+          return true;
+        }
         sendHtml(res, 400, renderCodeStep(params.flow_id, { email: flow.session.email, error: String(e?.message ?? e) }));
       }
       return true;

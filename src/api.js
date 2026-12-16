@@ -175,7 +175,8 @@ async function releasePendingEvents(ecIds) {
  *
  * When YachTime returns a pending order (`{ order }` instead of `{ cid }`), this loads `/Sum/<order>`
  * and submits `/Payment/GoPay` with the items the summary page has ticked, which finalizes
- * zero-price / club-pack bookings. Any failure on the way releases the held slot.
+ * zero-price / club-pack bookings. A refusal releases the held slot; a pay step that never answers does not,
+ * because the booking may have gone through.
  */
 export async function bookSailing({ serviceId, date, eventId = "", eventTypeId = "10", timeMinutes = -1, resourceId = "", comments = "" }) {
   if (!eventId && (!date || timeMinutes < 0 || !resourceId)) {
@@ -197,7 +198,7 @@ export async function bookSailing({ serviceId, date, eventId = "", eventTypeId =
     throw new Error("Could not read member profile fields from YachTime booking form.");
   }
 
-  const dt = date ? siteDate(date) : "";
+  const dt = date && !eventId ? siteDate(date) : "";
   const r = await post(`/${SITE_GUID}/BookEvent`, {
     siteID: SITE_GUID,
     dt,
@@ -260,10 +261,16 @@ export async function bookSailing({ serviceId, date, eventId = "", eventTypeId =
   if (res.order) {
     const orderId = String(res.order);
     const summaryUrl = `${BASE}/${SITE_GUID}/Sum/${orderId}`;
-    const sumRes = await get(`/${SITE_GUID}/Sum/${orderId}`);
-    const { checked: items, all } = parsePaymentItems(sumRes.text);
-    const ecIds = all.map((it) => it.ecID);
+    let ecIds = [];
     try {
+      let sumRes;
+      try {
+        sumRes = await get(`/${SITE_GUID}/Sum/${orderId}`);
+      } catch (e) {
+        throw new Error(`Could not load order ${orderId}, so nothing was booked; the slot may stay held for a while (${summaryUrl}). ${e.message}`);
+      }
+      const { checked: items, all } = parsePaymentItems(sumRes.text);
+      ecIds = all.map((it) => it.ecID);
       if (!items.length) throw new Error("The order summary has no item selected for payment; nothing was booked.");
       const payHttp = await post("/Payment/GoPay", {
         targetItems: JSON.stringify(items),
@@ -280,7 +287,20 @@ export async function bookSailing({ serviceId, date, eventId = "", eventTypeId =
         contactID: inputVal(sumRes.text, "tati"),
         additionalSlots: 0,
         preScheduleTKN: inputVal(sumRes.text, "hPreScheduleTkn"),
+      }).catch((e) => {
+        if (e.notLoggedIn) throw e;
+        return null;
       });
+      if (!payHttp) {
+        return {
+          booked: null,
+          outcomeUnknown: true,
+          bookingId: null,
+          orderId,
+          summaryUrl,
+          message: "YachTime did not answer the final step, so the sailing may or may not be booked. Check yachtime_my_bookings before trying again.",
+        };
+      }
 
       let payRes;
       try {
@@ -294,7 +314,7 @@ export async function bookSailing({ serviceId, date, eventId = "", eventTypeId =
         throw new Error(stripHtml(String(payRes.requiredPacks.description ?? "A club package is required for this booking.")));
       }
 
-      if (payRes.success !== undefined && payRes.noPaymentRequired) {
+      if (payRes.success) {
         const successUrl = String(payRes.success);
         return {
           booked: true,
