@@ -9,6 +9,7 @@ process.env.YACHTIME_STATE_DIR = tmpDir;
 test.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
 const api = await import("../src/api.js");
+const { runWithSession } = await import("../src/client.js");
 const { confirmed, bookingPreview, cancelPreview } = await import("../src/server.js");
 
 const FIELDS = `<input id="tb_Name" value="Test Member"><input id="tb_Email" value="member@example.com"><input id="tb_Mobile" value="">`;
@@ -36,7 +37,7 @@ test("a club-pack booking pays only the ticked items and returns the booking id"
   const calls = fakeSite({
     GetSiteBookingFields: FIELDS,
     BookEvent: { order: 77 },
-    "/Sum/77": item("ec1", true) + item("ec2", false),
+    "/Sum/77": item("ec1", true) + item("ec2", false) + `<label><i class="fa fa-check-square"></i> I agree to the terms</label>`,
     GoPay: (init) => {
       paid = JSON.parse(new URLSearchParams(init.body).get("targetItems"));
       return { success: "/YachTime/Event/00000000-0000-4000-8000-000000000002", noPaymentRequired: true };
@@ -79,6 +80,16 @@ test("a pay step with no clear answer is reported as unknown and keeps the hold"
     assert.deepEqual([result.booked, result.outcomeUnknown, result.orderId], [null, true, "81"]);
     assert.match(result.message, /yachtime_my_bookings/);
     assert.ok(!calls.some((p) => p.includes("RemoveEvents")));
+  }
+});
+
+test("a booking step with no clear answer is reported as unknown, not as a failure", async () => {
+  const timeout = () => { throw new DOMException("The operation timed out", "TimeoutError"); };
+  for (const bookEvent of [timeout, "<html>oops</html>", { unexpected: true }]) {
+    fakeSite({ GetSiteBookingFields: FIELDS, BookEvent: bookEvent });
+    const result = await api.bookSailing(slot);
+    assert.deepEqual([result.booked, result.outcomeUnknown], [null, true]);
+    assert.match(result.message, /yachtime_my_bookings/);
   }
 });
 
@@ -163,6 +174,13 @@ test("booking and cancelling need the switch, then a preview, then its one-time 
   await assert.rejects(run({ ...args, confirmation: fresh.confirmation }), /unknown or expired/, "single use");
   assert.deepEqual(done, [args]);
   assert.ok(latest.confirmation);
+
+  const member = { cookies: { sid: "1" }, email: "a@example.com" };
+  await runWithSession(member, null, async () => {
+    const asA = await run(args);
+    member.email = "b@example.com";
+    await assert.rejects(run({ ...args, confirmation: asA.confirmation }), /another member/, "a code is spent by a sign-in change");
+  });
 
   const realNow = Date.now;
   const expiring = await run(args);

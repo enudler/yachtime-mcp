@@ -25,13 +25,13 @@ const pending = new WeakMap();
 
 /**
  * A booking or a cancellation takes two calls: the first returns a preview and a one-time code,
- * the second (same arguments plus the code) does it. One code per session, the latest preview only.
+ * the second (same arguments plus the code, same signed-in member) does it. One code per session, the latest preview only.
  */
 export async function confirmed(tool, { confirmation, ...args }, preview, execute) {
   if (process.env.YACHTIME_ALLOW_BOOKING !== "1") {
     throw new Error("Booking and cancelling are turned off on this server (set YACHTIME_ALLOW_BOOKING=1 to allow them).");
   }
-  const key = JSON.stringify([tool, Object.entries(args).sort()]);
+  const key = JSON.stringify([tool, yt.currentEmail(), Object.entries(args).sort()]);
   const session = yt.sessionState();
   if (!confirmation) {
     const summary = await preview(args);
@@ -49,7 +49,7 @@ export async function confirmed(tool, { confirmation, ...args }, preview, execut
   if (!waiting || Date.now() > waiting.expiresAt || !oauth.safeEq(waiting.code, confirmation)) {
     throw new Error("Confirmation code is unknown or expired. Call again without it to get a new preview.");
   }
-  if (waiting.key !== key) throw new Error("The confirmation was given for different arguments. Call again without it to get a new preview.");
+  if (waiting.key !== key) throw new Error("The confirmation was given for different arguments or another member. Call again without it to get a new preview.");
   return execute(args);
 }
 
@@ -193,8 +193,9 @@ function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     let d = "";
     let size = 0;
+    req.setEncoding("utf8");
     req.on("data", (c) => {
-      size += c.length;
+      size += Buffer.byteLength(c);
       if (size > MAX_MCP_BODY) {
         req.destroy();
         return reject(httpError(413, "Payload too large"));

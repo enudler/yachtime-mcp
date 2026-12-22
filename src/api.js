@@ -153,10 +153,32 @@ export function parsePaymentItems(html) {
       optionID: -1,
     };
     all.push(item);
-    if (block.includes("fa-check-square")) checked.push(item);
+    // Only the item's own box counts: the last block runs on past the list, into whatever follows it.
+    if (block.match(/fa-(check-)?square/)?.[1]) checked.push(item);
   }
   return { checked, all };
 }
+
+/** For a step that may have gone through: a timeout, 5xx or non-JSON reply gives null rather than an error. */
+async function postUnclear(urlPath, form) {
+  const r = await post(urlPath, form).catch((e) => {
+    if (e.notLoggedIn) throw e;
+    return null;
+  });
+  try {
+    if (r && r.status < 500) return JSON.parse(r.text);
+  } catch {}
+  return null;
+}
+
+const outcomeUnknown = (extra) => ({
+  booked: null,
+  outcomeUnknown: true,
+  bookingId: null,
+  orderId: null,
+  ...extra,
+  message: "YachTime gave no clear answer, so the sailing may or may not be booked. Check yachtime_my_bookings before trying again.",
+});
 
 async function releasePendingEvents(ecIds) {
   const ids = ecIds.filter(Boolean);
@@ -175,8 +197,8 @@ async function releasePendingEvents(ecIds) {
  *
  * When YachTime returns a pending order (`{ order }` instead of `{ cid }`), this loads `/Sum/<order>`
  * and submits `/Payment/GoPay` with the items the summary page has ticked, which finalizes
- * zero-price / club-pack bookings. A refusal releases the held slot; a pay step that never answers does not,
- * because the booking may have gone through.
+ * zero-price / club-pack bookings. A refusal releases the held slot; a booking or pay step with no clear answer
+ * does not, and is reported as unknown, because the booking may have gone through.
  */
 export async function bookSailing({ serviceId, date, eventId = "", eventTypeId = "10", timeMinutes = -1, resourceId = "", comments = "" }) {
   if (!eventId && (!date || timeMinutes < 0 || !resourceId)) {
@@ -199,7 +221,7 @@ export async function bookSailing({ serviceId, date, eventId = "", eventTypeId =
   }
 
   const dt = date && !eventId ? siteDate(date) : "";
-  const r = await post(`/${SITE_GUID}/BookEvent`, {
+  const res = await postUnclear(`/${SITE_GUID}/BookEvent`, {
     siteID: SITE_GUID,
     dt,
     time: eventId ? -1 : timeMinutes,
@@ -244,12 +266,7 @@ export async function bookSailing({ serviceId, date, eventId = "", eventTypeId =
     forcedTimeMarginAfter: -1,
   });
 
-  let res;
-  try {
-    res = JSON.parse(r.text);
-  } catch {
-    throw new Error(`Unexpected response from BookEvent: ${clean(r.text).slice(0, 300)}`);
-  }
+  if (!res) return outcomeUnknown();
   if (res.Errors?.length) throw new Error(res.Errors.map((e) => stripHtml(String(e))).join("; "));
   if (res.error) throw new Error(stripHtml(String(res.error)));
 
@@ -272,7 +289,7 @@ export async function bookSailing({ serviceId, date, eventId = "", eventTypeId =
       const { checked: items, all } = parsePaymentItems(sumRes.text);
       ecIds = all.map((it) => it.ecID);
       if (!items.length) throw new Error("The order summary has no item selected for payment; nothing was booked.");
-      const payHttp = await post("/Payment/GoPay", {
+      const payRes = await postUnclear("/Payment/GoPay", {
         targetItems: JSON.stringify(items),
         siteID: SITE_GUID,
         name: inputVal(sumRes.text, "tb_Name") || cName,
@@ -287,24 +304,8 @@ export async function bookSailing({ serviceId, date, eventId = "", eventTypeId =
         contactID: inputVal(sumRes.text, "tati"),
         additionalSlots: 0,
         preScheduleTKN: inputVal(sumRes.text, "hPreScheduleTkn"),
-      }).catch((e) => {
-        if (e.notLoggedIn) throw e;
-        return null;
       });
-      let payRes;
-      try {
-        if (payHttp && payHttp.status < 500) payRes = JSON.parse(payHttp.text);
-      } catch {}
-      if (!payRes) {
-        return {
-          booked: null,
-          outcomeUnknown: true,
-          bookingId: null,
-          orderId,
-          summaryUrl,
-          message: "YachTime gave no clear answer to the final step, so the sailing may or may not be booked. Check yachtime_my_bookings before trying again.",
-        };
-      }
+      if (!payRes) return outcomeUnknown({ orderId, summaryUrl });
       if (payRes.goLogin !== undefined) throw new Error("YachTime session expired during checkout — please re-authenticate.");
       if (payRes.error !== undefined) throw new Error(stripHtml(String(payRes.error)));
       if (payRes.requiredPacks) {
@@ -341,5 +342,5 @@ export async function bookSailing({ serviceId, date, eventId = "", eventTypeId =
     }
   }
 
-  return { booked: false, bookingId: null, orderId: null, response: res };
+  return outcomeUnknown({ response: res });
 }

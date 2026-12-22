@@ -170,8 +170,9 @@ function readRawBody(req, limit = 64 * 1024) {
   return new Promise((resolve, reject) => {
     let data = "";
     let size = 0;
+    req.setEncoding("utf8");
     req.on("data", (chunk) => {
-      size += chunk.length;
+      size += Buffer.byteLength(chunk);
       if (size > limit) {
         req.destroy();
         reject(new HttpError(413, "Request body too large"));
