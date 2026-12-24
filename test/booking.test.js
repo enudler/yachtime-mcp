@@ -31,6 +31,10 @@ function fakeSite(routes) {
   return calls;
 }
 
+const EMPTY_MONTH = `<div class="alert alert-warning" style="font-size: medium;"> לא נמצאו פגישות בפברואר 2020 </div>`;
+// Replies that are neither a list of bookings nor the site saying there are none.
+const NOT_A_LIST = ["Service Unavailable", "OK", `{"success":fal`, "<div>An error occurred</div>"];
+
 const slot = { serviceId: "svc1", date: "2027-01-07", timeMinutes: 420, resourceId: "boat1" };
 
 test("a club-pack booking pays only the ticked items and returns the booking id", async () => {
@@ -134,13 +138,13 @@ test("the cancel preview shows the booking, and fails when the id is not one of 
   fakeSite({
     getContactEvents: (init) => {
       months.push(new URLSearchParams(init.body).get("month"));
-      return months.length === 2 ? `<div class="clearfix eventItem"><a href="/YachTime/Event/${id}">07.01 Private sail Seagull</a></div>` : "<div>none</div>";
+      return months.length === 2 ? `<div class="clearfix eventItem"><a href="/YachTime/Event/${id}">07.01 Private sail Seagull</a></div>` : EMPTY_MONTH;
     },
   });
   assert.deepEqual(await cancelPreview({ bookingId: id.toUpperCase() }), { action: "cancel", bookingId: id.toUpperCase(), booking: "07.01 Private sail Seagull" });
   assert.equal(months.length, 2);
 
-  fakeSite({ getContactEvents: "<div>none</div>" });
+  fakeSite({ getContactEvents: EMPTY_MONTH });
   await assert.rejects(cancelPreview({ bookingId: "00000000-0000-4000-8000-00000000dead" }), /No booking with this id/);
 });
 
@@ -148,7 +152,10 @@ const timedOut = () => { throw new DOMException("The operation timed out", "Time
 const status = (code, body) => () => new Response(body, { status: code });
 
 test("a bookings list that cannot be read is an error, never an empty month", async () => {
-  const failures = [status(500, "<div>none</div>"), status(500, `{"success":false}`), {}, { success: false }, "<div>שגיאה</div>", timedOut];
+  const failures = [
+    status(500, EMPTY_MONTH), status(500, `{"success":false}`), {}, { success: false }, "", "<div>שגיאה</div>", timedOut,
+    ...NOT_A_LIST,
+  ];
   for (const reply of failures) {
     fakeSite({ getContactEvents: reply });
     await assert.rejects(api.myBookings(2027, 1), undefined, String(JSON.stringify(reply) ?? reply));
@@ -156,7 +163,7 @@ test("a bookings list that cannot be read is an error, never an empty month", as
   fakeSite({ getContactEvents: { goLogin: true } });
   await assert.rejects(api.myBookings(2027, 1), { notLoggedIn: true });
 
-  fakeSite({ getContactEvents: "<div>none</div>" });
+  fakeSite({ getContactEvents: EMPTY_MONTH });
   assert.deepEqual((await api.myBookings(2027, 1)).bookings, []);
 });
 
@@ -173,7 +180,7 @@ function listSite(byMonth = {}) {
   const calls = fakeSite({
     getContactEvents: (init) => {
       asked.push(askedMonth(init));
-      return byMonth[asked.at(-1)] ?? "<div>none</div>";
+      return byMonth[asked.at(-1)] ?? EMPTY_MONTH;
     },
   });
   return { asked, calls };
@@ -250,7 +257,7 @@ const assertUnknown = (result, note) => {
   assert.deepEqual([result.cancelled, result.outcomeUnknown, result.bookingId], [null, true, BOOKING], note);
   assert.match(result.message, /yachtime_my_bookings/);
 };
-const GONE = "<div>none</div>";
+const GONE = EMPTY_MONTH;
 const UNCLEAR = [{ success: false }, {}, status(500, `{"success":true}`), "<html>oops</html>", timedOut, { error: "<b>no</b>" }];
 
 test("a booking still listed is never reported as cancelled, whatever the cancel replied", async () => {
@@ -268,7 +275,8 @@ test("a fresh list without the booking means cancelled, whatever the cancel repl
 test("a list that cannot be trusted after the cancel leaves the outcome unknown", async () => {
   const unreadable = [
     status(500, GONE), {}, "", "  \n", `<!DOCTYPE html><p>none</p>`, `<html><body>none</body></html>`, "<div>שגיאה</div>",
-    `<div data-event="${BOOKING.toUpperCase()}">new markup</div>`, timedOut,
+    row(OTHER) + `<div data-event="${BOOKING.toUpperCase()}">new markup</div>`, timedOut,
+    ...NOT_A_LIST,
   ];
   for (const [i, after] of unreadable.entries()) assertUnknown(await cancelOnce({ after }), `list ${i}`);
   assertUnknown(await cancelOnce({ reply: timedOut, after: timedOut }));

@@ -100,7 +100,13 @@ export function parseBookingsHtml(html) {
   return items;
 }
 
-/** One month's list as the site sent it. Anything that is not a list throws, so a failure never reads as "no bookings". */
+/** What the site writes in a month without bookings. */
+const NO_BOOKINGS = "לא נמצאו פגישות";
+
+/**
+ * One month's list as the site sent it. A list has bookings or says there are none; anything else throws,
+ * so a failure never reads as "no bookings".
+ */
 async function readBookings(year, month) {
   const r = await post(`/${SITE}/getContactEvents`, { siteID: SITE, ctati: "", year, month });
   let json;
@@ -109,9 +115,9 @@ async function readBookings(year, month) {
   } catch {}
   if (json?.goLogin !== undefined) throw notSignedInError();
   if (r.status !== 200) throw new Error(`Could not read the bookings list (HTTP ${r.status})`);
-  if (json !== undefined) throw new Error("Could not read the bookings list: the site did not send a list");
-  if (/שגיאה/.test(clean(r.text).slice(0, 80))) throw new Error("Site returned an error for that month");
-  return { html: r.text, bookings: parseBookingsHtml(r.text) };
+  const bookings = parseBookingsHtml(r.text);
+  if (!bookings.length && !clean(r.text).includes(NO_BOOKINGS)) throw new Error("Could not read the bookings list");
+  return { html: r.text, bookings };
 }
 
 /** My bookings for a month. month is 1-12 */
@@ -156,11 +162,9 @@ export async function findBooking(bookingId, { year, month } = {}, now = new Dat
 
 const signedOut = (message) => Object.assign(new Error(message), { notLoggedIn: true });
 
-/** The list is read as a fragment, and anything odd about it counts against "the booking is gone". */
+/** Whether a list that could be read shows the booking is gone. */
 function goneFrom(after, before, bookingId) {
   return (
-    after.html.trim() !== "" &&
-    !/<(!doctype|html|body)\b/i.test(after.html) &&
     // Searched in the raw answer, so a markup change that defeats the parser cannot look like "gone".
     !after.html.toLowerCase().includes(bookingId.toLowerCase()) &&
     // The member's other bookings must not vanish with it.
