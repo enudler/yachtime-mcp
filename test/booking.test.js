@@ -160,6 +160,66 @@ test("a bookings list that cannot be read is an error, never an empty month", as
   assert.deepEqual((await api.myBookings(2027, 1)).bookings, []);
 });
 
+const BOOKING = "00000000-0000-4000-8000-000000000001";
+const OTHER = "00000000-0000-4000-8000-000000000009";
+const row = (id, label = "07.01 Private sail Seagull") => `<div class="clearfix eventItem"><a href="/YachTime/Event/${id}">${label}</a></div>`;
+const askedMonth = (init) => {
+  const form = new URLSearchParams(init.body);
+  return `${form.get("year")}-${form.get("month").padStart(2, "0")}`;
+};
+/** A bookings list with rows only in the months given; records the months asked for. */
+function listSite(byMonth = {}) {
+  const asked = [];
+  const calls = fakeSite({
+    getContactEvents: (init) => {
+      asked.push(askedMonth(init));
+      return byMonth[asked.at(-1)] ?? "<div>none</div>";
+    },
+  });
+  return { asked, calls };
+}
+const search = (now, opts) => api.findBooking(BOOKING, opts, new Date(now));
+
+test("the search starts from the month in Israel, winter and summer", async () => {
+  for (const [now, months] of [
+    ["2026-12-31T22:30:00Z", ["2027-01", "2027-02", "2027-03"]],
+    ["2027-06-30T21:30:00Z", ["2027-07", "2027-08", "2027-09"]],
+    ["2027-06-30T20:30:00Z", ["2027-06", "2027-07", "2027-08"]],
+    ["2027-11-15T12:00:00Z", ["2027-11", "2027-12", "2028-01"]],
+  ]) {
+    const { asked } = listSite();
+    await assert.rejects(search(now), /No booking with this id/);
+    assert.deepEqual(asked, months, now);
+  }
+});
+
+test("a booking further ahead is found with year and month, which are looked at first", async () => {
+  const now = "2027-01-10T12:00:00Z";
+  let site = listSite({ "2027-04": row(BOOKING) });
+  await assert.rejects(search(now), /No booking with this id in 2027-01, 2027-02, 2027-03\..*year and month/);
+
+  site = listSite({ "2027-04": row(BOOKING) });
+  const found = await search(now, { year: 2027, month: 4 });
+  assert.deepEqual([found.year, found.month, found.booking.bookingId], [2027, 4, BOOKING]);
+  assert.deepEqual(site.asked, ["2027-04"]);
+
+  site = listSite();
+  await assert.rejects(search(now, { year: 2027, month: 2 }), /2027-02, 2027-01, 2027-03\./);
+  assert.deepEqual(site.asked, ["2027-02", "2027-01", "2027-03"], "read once");
+
+  site = listSite({ "2027-03": row(BOOKING) });
+  assert.equal((await search(now, { year: 2027, month: 8 })).month, 3, "a wrong month falls through");
+  assert.deepEqual(site.asked, ["2027-08", "2027-01", "2027-02", "2027-03"]);
+});
+
+test("year without month, or month without year, is refused before any request", async () => {
+  for (const opts of [{ year: 2027 }, { month: 4 }]) {
+    const { calls } = listSite();
+    await assert.rejects(api.findBooking(BOOKING, opts), /both year and month/);
+    assert.equal(calls.length, 0);
+  }
+});
+
 test("booking and cancelling need the switch, then a preview, then its one-time code", async () => {
   const done = [];
   const run = (args, tool = "book") => confirmed(tool, args, async (a) => ({ would: a }), async (a) => (done.push(a), { done: true }));

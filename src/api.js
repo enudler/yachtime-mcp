@@ -120,6 +120,40 @@ export async function myBookings(year, month) {
   return { year, month, bookings, rawText: bookings.length ? undefined : clean(html) };
 }
 
+const CANCEL_LOOKAHEAD_MONTHS = 3;
+
+/** The club's calendar month: the server's own zone and UTC are behind it just after midnight on the 1st. */
+function israelMonth(now) {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Jerusalem", year: "numeric", month: "numeric" }).formatToParts(now);
+  const value = (type) => Number(parts.find((p) => p.type === type).value);
+  return { year: value("year"), month: value("month") };
+}
+
+/**
+ * The site lists bookings per month and a cancel has only an id, so this looks in the given month (if any),
+ * then in this month and the next two. bookings is the whole list of the month the booking was found in.
+ */
+export async function findBooking(bookingId, { year, month } = {}, now = new Date()) {
+  if ((year === undefined) !== (month === undefined)) throw new Error("Give both year and month, or neither.");
+  const current = israelMonth(now);
+  const months = new Map();
+  const add = (y, m) => months.set(`${y}-${pad(m)}`, { year: y, month: m });
+  if (year !== undefined) add(year, month);
+  for (let i = 0; i < CANCEL_LOOKAHEAD_MONTHS; i++) {
+    const m = current.month - 1 + i;
+    add(current.year + Math.floor(m / 12), (m % 12) + 1);
+  }
+  for (const searched of months.values()) {
+    const { bookings } = await readBookings(searched.year, searched.month);
+    const booking = bookings.find((b) => b.bookingId?.toLowerCase() === bookingId.toLowerCase());
+    if (booking) return { ...searched, booking, bookings };
+  }
+  throw new Error(
+    `No booking with this id in ${[...months.keys()].join(", ")}. ` +
+      "For a booking in another month, pass year and month (the sailing's date, as used with yachtime_my_bookings).",
+  );
+}
+
 /** Cancel a booking by its bookingId (from yachtime_my_bookings). */
 export async function cancelBooking(bookingId) {
   if (!/^[0-9a-f-]+$/i.test(bookingId)) throw new Error("Invalid bookingId format");
