@@ -142,7 +142,7 @@ export function createServer() {
 
   server.tool(
     "yachtime_cancel_booking",
-    "Cancel a YachTime booking by its bookingId (from yachtime_my_bookings), in two calls: without confirmation it only shows the booking and returns a code; with the same arguments plus that code it cancels. Send the code only after the user has agreed.",
+    "Cancel a YachTime booking by its bookingId (from yachtime_my_bookings), in two calls: without confirmation it only shows the booking and returns a code; with the same arguments plus that code it cancels. Send the code only after the user has agreed. For a booking more than two months ahead, pass the sailing's year and month on both calls. If the result says the outcome is unknown, check yachtime_my_bookings before trying again.",
     {
       bookingId: z.string().regex(/^[0-9a-f-]+$/i).describe("Booking ID from yachtime_my_bookings"),
       year: z.number().int().optional().describe("The sailing's year, with month: needed when it is more than two months ahead. Repeat it unchanged on the confirm call."),
