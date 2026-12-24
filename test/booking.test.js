@@ -10,7 +10,9 @@ test.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
 const api = await import("../src/api.js");
 const { runWithSession } = await import("../src/client.js");
-const { confirmed, bookingPreview, cancelPreview } = await import("../src/server.js");
+const { confirmed, bookingPreview, cancelPreview, createServer } = await import("../src/server.js");
+const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 
 const FIELDS = `<input id="tb_Name" value="Test Member"><input id="tb_Email" value="member@example.com"><input id="tb_Mobile" value="">`;
 const item = (ecID, ticked) =>
@@ -326,6 +328,29 @@ test("the first cancel call only previews, and the code is tied to the month giv
   const second = await run(args);
   assert.equal((await run({ ...args, confirmation: second.confirmation })).cancelled, true);
   assert.equal(site.cancels(), 1);
+});
+
+test("the cancel tool forwards year and month to the search and the cancel", async (t) => {
+  process.env.YACHTIME_ALLOW_BOOKING = "1";
+  const server = createServer();
+  const client = new Client({ name: "test", version: "1" });
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverSide);
+  await client.connect(clientSide);
+  t.after(() => client.close());
+  const call = async (args) => {
+    const result = await client.callTool({ name: "yachtime_cancel_booking", arguments: args });
+    assert.ok(!result.isError, result.content[0].text);
+    return JSON.parse(result.content[0].text);
+  };
+
+  const site = cancelSite({ after: GONE });
+  const args = { bookingId: BOOKING, year: 2099, month: 4 };
+  const { confirmation } = await call(args);
+  assert.equal((await call({ ...args, confirmation })).cancelled, true);
+  assert.equal(site.cancels(), 1);
+  // Preview, the look before the cancel, and the read after it.
+  assert.deepEqual(site.asked, ["2099-04", "2099-04", "2099-04"]);
 });
 
 test("booking and cancelling need the switch, then a preview, then its one-time code", async () => {
