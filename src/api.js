@@ -7,18 +7,25 @@ const inputVal = (html, id) => {
   return m ? (m[0].match(/\bvalue="([^"]*)"/i)?.[1] ?? "") : "";
 };
 
+// The list reads answer with HTML fragments, so a whole document or a body that is not markup, with nothing
+// to parse, is some other answer.
+const isNotFragment = (body) => /<html[\s>]/i.test(body) || !body.trim().startsWith("<");
+const unexpectedPage = (what) => new Error(`YachTime answered with an unexpected page, so ${what} could not be read`);
+
 export async function listServices() {
   const r = await post(`/${SITE_GUID}/getServices`, {
     siteOrAccountID: SITE_GUID, presetServiceID: "", contactID: "", tagID: "", enableLocations: false,
     orderGroupID: "", recommendedServiceID: "", selectedResource: "", preScheduleTKN: "", bookinRange: "",
     servicesResourceID: "", lowPriorityServices: "",
   });
-  return [...r.text.matchAll(/<a id="s-titleRef"[^>]*>/g)].map(([t]) => ({
+  const services = [...r.text.matchAll(/<a id="s-titleRef"[^>]*>/g)].map(([t]) => ({
     serviceId: attr(t, "tati"),
     title: attr(t, "s-title")?.trim(),
     durationMinutes: Number(attr(t, "s-duration")),
     price: Number(attr(t, "prc")),
   }));
+  if (!services.length && isNotFragment(r.text)) throw unexpectedPage("the services");
+  return services;
 }
 
 const pad = (n) => String(n).padStart(2, "0");
@@ -77,6 +84,7 @@ export async function listAvailability(serviceId, isoDate) {
     text: clean(block.slice(block.indexOf(">") + 1)).replace(/\s*בחר\s*/, " ").replace(/\s*כמה קופונים[\s\S]*$/, "").replace(/<input[\s\S]*$/, "").trim(),
   }));
   const slots = parsePrivateSlots(region).map((slot) => ({ date: shownDate, ...slot }));
+  if (!events.length && !slots.length && !noSlots && !/id="timePVsDate"/.test(html)) throw unexpectedPage("the availability");
   return {
     serviceId,
     requestedDate: isoDate,
@@ -106,6 +114,7 @@ export async function myBookings(year, month) {
   const text = clean(r.text);
   if (/שגיאה/.test(text.slice(0, 80))) throw new Error("Site returned an error for that month");
   const bookings = parseBookingsHtml(r.text);
+  if (!bookings.length && isNotFragment(r.text)) throw unexpectedPage("the bookings");
   return { year, month, bookings, rawText: bookings.length ? undefined : text };
 }
 
@@ -166,7 +175,7 @@ async function postUnclear(urlPath, form) {
     return null;
   });
   try {
-    if (r && r.status < 500) return JSON.parse(r.text);
+    if (r) return JSON.parse(r.text);
   } catch {}
   return null;
 }
