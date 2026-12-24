@@ -72,18 +72,10 @@ export async function bookingPreview({ serviceId, date, eventId, timeMinutes, re
   };
 }
 
-const CANCEL_LOOKAHEAD_MONTHS = 3;
-
-// ponytail: the site lists bookings per month and the tool has only an id, so this scans a few months ahead.
-export async function cancelPreview({ bookingId }) {
-  const now = new Date();
-  for (let i = 0; i < CANCEL_LOOKAHEAD_MONTHS; i++) {
-    const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + i, 1));
-    const { bookings } = await api.myBookings(month.getUTCFullYear(), month.getUTCMonth() + 1);
-    const booking = bookings.find((b) => b.bookingId?.toLowerCase() === bookingId.toLowerCase());
-    if (booking) return { action: "cancel", bookingId, booking: booking.summary };
-  }
-  throw new Error(`No booking with this id in the next ${CANCEL_LOOKAHEAD_MONTHS} months. Use yachtime_my_bookings.`);
+export async function cancelPreview({ bookingId, year, month }) {
+  const { booking } = await api.findBooking(bookingId, { year, month });
+  // year and month are left out: copied into the confirm call they would read as different arguments.
+  return { action: "cancel", bookingId, booking: booking.summary };
 }
 
 export function createServer() {
@@ -150,11 +142,16 @@ export function createServer() {
 
   server.tool(
     "yachtime_cancel_booking",
-    "Cancel a YachTime booking by its bookingId (from yachtime_my_bookings), in two calls: without confirmation it only shows the booking and returns a code; with the same bookingId plus that code it cancels. Send the code only after the user has agreed.",
-    { bookingId: z.string().regex(/^[0-9a-f-]+$/i).describe("Booking ID from yachtime_my_bookings"), confirmation },
+    "Cancel a YachTime booking by its bookingId (from yachtime_my_bookings), in two calls: without confirmation it only shows the booking and returns a code; with the same arguments plus that code it cancels. Send the code only after the user has agreed. For a booking more than two months ahead, pass the sailing's year and month on both calls. If the result says the outcome is unknown, check yachtime_my_bookings before trying again.",
+    {
+      bookingId: z.string().regex(/^[0-9a-f-]+$/i).describe("Booking ID from yachtime_my_bookings"),
+      year: z.number().int().optional().describe("The sailing's year, with month: needed when it is more than two months ahead. Repeat it unchanged on the confirm call."),
+      month: z.number().int().min(1).max(12).optional().describe("The sailing's month (1-12), with year: needed when it is more than two months ahead. Repeat it unchanged on the confirm call."),
+      confirmation,
+    },
     write,
     wrap(async (args) =>
-      json(await confirmed("yachtime_cancel_booking", args, cancelPreview, ({ bookingId }) => api.cancelBooking(bookingId))),
+      json(await confirmed("yachtime_cancel_booking", args, cancelPreview, ({ bookingId, year, month }) => api.cancelBooking(bookingId, { year, month }))),
     ),
   );
 

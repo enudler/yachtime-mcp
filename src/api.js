@@ -1,4 +1,4 @@
-import { BASE, SITE_GUID, SITE_ID as SITE, get, post, stripHtml } from "./client.js";
+import { BASE, SITE_GUID, SITE_ID as SITE, get, notSignedInError, post, stripHtml } from "./client.js";
 
 const clean = (html) => stripHtml(html.replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<script[\s\S]*?<\/script>/gi, " "));
 const attr = (tag, name) => (tag.match(new RegExp(`\\s${name}="([^"]*)"`, "i")) || [])[1];
@@ -108,31 +108,115 @@ export function parseBookingsHtml(html) {
   return items;
 }
 
-/** My bookings for a month. month is 1-12 */
-export async function myBookings(year, month) {
+/** What the site writes in a month without bookings. */
+const NO_BOOKINGS = "לא נמצאו פגישות";
+
+/**
+ * One month's list as the site sent it. A list has bookings or says there are none; anything else throws,
+ * so a failure never reads as "no bookings".
+ */
+async function readBookings(year, month) {
   const r = await post(`/${SITE}/getContactEvents`, { siteID: SITE, ctati: "", year, month });
-  const text = clean(r.text);
-  if (/שגיאה/.test(text.slice(0, 80))) throw new Error("Site returned an error for that month");
+  let json;
+  try {
+    json = JSON.parse(r.text);
+  } catch {}
+  if (json?.goLogin !== undefined) throw notSignedInError();
+  if (r.status !== 200) throw new Error(`Could not read the bookings list (HTTP ${r.status})`);
   const bookings = parseBookingsHtml(r.text);
-  if (!bookings.length && isNotFragment(r.text)) throw unexpectedPage("the bookings");
-  return { year, month, bookings, rawText: bookings.length ? undefined : text };
+  if (!bookings.length && !clean(r.text).includes(NO_BOOKINGS)) throw new Error("Could not read the bookings list");
+  return { html: r.text, bookings };
 }
 
-/** Cancel a booking by its bookingId (from yachtime_my_bookings). */
-export async function cancelBooking(bookingId) {
-  if (!/^[0-9a-f-]+$/i.test(bookingId)) throw new Error("Invalid bookingId format");
-  const r = await post(`/${SITE_GUID}/Event/${bookingId}/CancelEvent`, {
-    siteID: SITE_GUID,
-    ecID: bookingId,
-  });
-  let res;
-  try {
-    res = JSON.parse(r.text);
-  } catch {
-    throw new Error(`Unexpected response cancelling booking: ${clean(r.text).slice(0, 300)}`);
+/** My bookings for a month. month is 1-12 */
+export async function myBookings(year, month) {
+  const { html, bookings } = await readBookings(year, month);
+  return { year, month, bookings, rawText: bookings.length ? undefined : clean(html) };
+}
+
+const CANCEL_LOOKAHEAD_MONTHS = 3;
+
+/** The club's calendar month: the server's own zone and UTC are behind it just after midnight on the 1st. */
+function israelMonth(now) {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Jerusalem", year: "numeric", month: "numeric" }).formatToParts(now);
+  const value = (type) => Number(parts.find((p) => p.type === type).value);
+  return { year: value("year"), month: value("month") };
+}
+
+/**
+ * The site lists bookings per month and a cancel has only an id, so this looks in the given month (if any),
+ * then in this month and the next two. bookings is the whole list of the month the booking was found in.
+ */
+export async function findBooking(bookingId, { year, month } = {}, now = new Date()) {
+  if ((year === undefined) !== (month === undefined)) throw new Error("Give both year and month, or neither.");
+  const current = israelMonth(now);
+  const months = new Map();
+  const add = (y, m) => months.set(`${y}-${pad(m)}`, { year: y, month: m });
+  if (year !== undefined) add(year, month);
+  for (let i = 0; i < CANCEL_LOOKAHEAD_MONTHS; i++) {
+    const m = current.month - 1 + i;
+    add(current.year + Math.floor(m / 12), (m % 12) + 1);
   }
-  if (res.error !== undefined) throw new Error(stripHtml(String(res.error)));
-  return { cancelled: true, bookingId, response: res };
+  for (const searched of months.values()) {
+    const { bookings } = await readBookings(searched.year, searched.month);
+    const booking = bookings.find((b) => b.bookingId?.toLowerCase() === bookingId.toLowerCase());
+    if (booking) return { ...searched, booking, bookings };
+  }
+  throw new Error(
+    `No booking with this id in ${[...months.keys()].join(", ")}. ` +
+      "For a booking in another month, pass year and month (the sailing's date, as used with yachtime_my_bookings).",
+  );
+}
+
+const signedOut = (message) => Object.assign(new Error(message), { notLoggedIn: true });
+
+/** Whether a list that could be read shows the booking is gone. */
+function goneFrom(after, before, bookingId) {
+  return (
+    // Searched in the raw answer, so a markup change that defeats the parser cannot look like "gone".
+    !after.html.toLowerCase().includes(bookingId.toLowerCase()) &&
+    // The member's other bookings must not vanish with it.
+    (before.bookings.length <= 1 || after.bookings.length > 0)
+  );
+}
+
+/**
+ * Cancel a booking by its bookingId (from yachtime_my_bookings). The site's reply to the cancel does not say
+ * reliably whether it worked, so only a fresh list without the booking counts. The cancel is sent once.
+ */
+export async function cancelBooking(bookingId, { year, month } = {}) {
+  if (!/^[0-9a-f-]+$/i.test(bookingId)) throw new Error("Invalid bookingId format");
+  // Also proves the booking was listed, so its absence afterwards means something.
+  const before = await findBooking(bookingId, { year, month });
+
+  let reply;
+  try {
+    const r = await post(`/${SITE_GUID}/Event/${bookingId}/CancelEvent`, { siteID: SITE_GUID, ecID: bookingId });
+    reply = JSON.parse(r.text);
+  } catch (e) {
+    // A timeout, network error or non-JSON reply decides nothing: the list does.
+    if (e.notLoggedIn) reply = { goLogin: true };
+  }
+  if (reply?.goLogin !== undefined) {
+    throw signedOut("Not signed in, so the cancel is not confirmed. Sign in again, then check yachtime_my_bookings.");
+  }
+
+  let after;
+  try {
+    after = await readBookings(before.year, before.month);
+  } catch (e) {
+    if (e.notLoggedIn) {
+      throw signedOut("Signed out after the cancel was sent, so it may have worked. Sign in again, then check yachtime_my_bookings.");
+    }
+  }
+  if (after && goneFrom(after, before, bookingId)) return { cancelled: true, bookingId };
+  return {
+    cancelled: null,
+    outcomeUnknown: true,
+    bookingId,
+    ...(reply?.error !== undefined ? { siteMessage: stripHtml(String(reply.error)) } : {}),
+    message: "YachTime did not confirm it, so the booking may or may not be cancelled. Check yachtime_my_bookings before trying again.",
+  };
 }
 
 export function parsePaymentItems(html) {

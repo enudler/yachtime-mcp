@@ -145,7 +145,7 @@ Risky switches, both off by default:
 | `yachtime_list_availability` | Open sailings for a service on or after a `YYYY-MM-DD` date: group events (`eventId`) and private boat slots (`timeMinutes`, `resourceId`, `boat`), plus other dates with openings. | No |
 | `yachtime_my_bookings` | Your bookings for a year and month (1–12), each with its `bookingId`. | No |
 | `yachtime_book_sailing` | Books a group event (`date`, `eventId`) or a private boat slot (`date`, `timeMinutes`, `resourceId`). First call previews; second call with the code books. | Books a sailing, may use your club package; off unless `YACHTIME_ALLOW_BOOKING=1` |
-| `yachtime_cancel_booking` | Cancels one of your bookings by `bookingId`. First call previews; second call with the code cancels. | Cancels a booking; off unless `YACHTIME_ALLOW_BOOKING=1` |
+| `yachtime_cancel_booking` | Cancels one of your bookings by `bookingId` (optional `year` and `month` of the sailing, for one more than two months ahead). First call previews; second call with the code cancels. | Cancels a booking; off unless `YACHTIME_ALLOW_BOOKING=1` |
 | `yachtime_auth_status` | Says whether a signed-in session is saved (the site may still have ended it). | No |
 | `yachtime_request_login_code` | Sign-in step 1: asks YachTime to email a code. | Sends you an email; starts a sign-in |
 | `yachtime_verify_login_code` | Sign-in step 2: checks the code. | Saves the signed-in session |
@@ -154,10 +154,12 @@ Risky switches, both off by default:
 | `yachtime_post` | Form POST to any `yoman.co.il` path, with no preview. | Anything the member can do; exists only with `YACHTIME_ALLOW_RAW=1` |
 
 Booking and cancelling take two calls:
-1. Preview. The first call changes nothing. It looks the sailing up on the site and returns what it found (service, date, time, boat, or your booking's own line for a cancel) and a one-time code. If the sailing is not open, or the booking is not yours in the next 3 months, it fails here.
+1. Preview. The first call changes nothing. It looks the sailing up on the site and returns what it found (service, date, time, boat, or your booking's own line for a cancel) and a one-time code. If the sailing is not open, or the booking is not among yours, it fails here. A cancel looks in the `year` and `month` you give (both or neither), then in the current month in Israel and the next two.
 2. Confirm. The second call repeats the same arguments plus the code. The code works once, for 10 minutes, for those exact arguments, for the member signed in at the preview, and only for the latest preview.
 
 A booking ends one of four ways: booked (with your club package when you have one); a payment link to finish on the site (the slot stays held); refused (the hold is released); or "outcome unknown" when the site gives no clear answer at the booking or pay step. On unknown, check `yachtime_my_bookings` before trying again.
+
+After a cancel the server reads that month's bookings again, and the request is never repeated. A cancel ends one of three ways: cancelled (the booking is gone from a list that could be read); "outcome unknown" (it is still listed, or the list cannot be read), so check `yachtime_my_bookings`; or signed out, so sign in again and check `yachtime_my_bookings`.
 
 ## Security and privacy
 
