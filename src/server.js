@@ -151,7 +151,7 @@ export function createServer() {
     },
     write,
     wrap(async (args) =>
-      json(await confirmed("yachtime_cancel_booking", args, cancelPreview, ({ bookingId }) => api.cancelBooking(bookingId))),
+      json(await confirmed("yachtime_cancel_booking", args, cancelPreview, ({ bookingId, year, month }) => api.cancelBooking(bookingId, { year, month }))),
     ),
   );
 

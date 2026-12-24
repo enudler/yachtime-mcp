@@ -154,21 +154,57 @@ export async function findBooking(bookingId, { year, month } = {}, now = new Dat
   );
 }
 
-/** Cancel a booking by its bookingId (from yachtime_my_bookings). */
-export async function cancelBooking(bookingId) {
+const signedOut = (message) => Object.assign(new Error(message), { notLoggedIn: true });
+
+/** The list is read as a fragment, and anything odd about it counts against "the booking is gone". */
+function goneFrom(after, before, bookingId) {
+  return (
+    after.html.trim() !== "" &&
+    !/<(!doctype|html|body)\b/i.test(after.html) &&
+    // Searched in the raw answer, so a markup change that defeats the parser cannot look like "gone".
+    !after.html.toLowerCase().includes(bookingId.toLowerCase()) &&
+    // The member's other bookings must not vanish with it.
+    (before.bookings.length <= 1 || after.bookings.length > 0)
+  );
+}
+
+/**
+ * Cancel a booking by its bookingId (from yachtime_my_bookings). The site's reply to the cancel does not say
+ * reliably whether it worked, so only a fresh list without the booking counts. The cancel is sent once.
+ */
+export async function cancelBooking(bookingId, { year, month } = {}) {
   if (!/^[0-9a-f-]+$/i.test(bookingId)) throw new Error("Invalid bookingId format");
-  const r = await post(`/${SITE_GUID}/Event/${bookingId}/CancelEvent`, {
-    siteID: SITE_GUID,
-    ecID: bookingId,
-  });
-  let res;
+  // Also proves the booking was listed, so its absence afterwards means something.
+  const before = await findBooking(bookingId, { year, month });
+
+  let reply;
   try {
-    res = JSON.parse(r.text);
-  } catch {
-    throw new Error(`Unexpected response cancelling booking: ${clean(r.text).slice(0, 300)}`);
+    const r = await post(`/${SITE_GUID}/Event/${bookingId}/CancelEvent`, { siteID: SITE_GUID, ecID: bookingId });
+    reply = JSON.parse(r.text);
+  } catch (e) {
+    // A timeout, network error or non-JSON reply decides nothing: the list does.
+    if (e.notLoggedIn) reply = { goLogin: true };
   }
-  if (res.error !== undefined) throw new Error(stripHtml(String(res.error)));
-  return { cancelled: true, bookingId, response: res };
+  if (reply?.goLogin !== undefined) {
+    throw signedOut("Not signed in, so the cancel is not confirmed. Sign in again, then check yachtime_my_bookings.");
+  }
+
+  let after;
+  try {
+    after = await readBookings(before.year, before.month);
+  } catch (e) {
+    if (e.notLoggedIn) {
+      throw signedOut("Signed out after the cancel was sent, so it may have worked. Sign in again, then check yachtime_my_bookings.");
+    }
+  }
+  if (after && goneFrom(after, before, bookingId)) return { cancelled: true, bookingId };
+  return {
+    cancelled: null,
+    outcomeUnknown: true,
+    bookingId,
+    ...(reply?.error !== undefined ? { siteMessage: stripHtml(String(reply.error)) } : {}),
+    message: "YachTime did not confirm it, so the booking may or may not be cancelled. Check yachtime_my_bookings before trying again.",
+  };
 }
 
 export function parsePaymentItems(html) {

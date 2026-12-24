@@ -220,6 +220,106 @@ test("year without month, or month without year, is refused before any request",
   }
 });
 
+/** The list answers `before` until the cancel is sent and `after` from then on. */
+function cancelSite({ before = row(BOOKING), reply = {}, after = before } = {}) {
+  const asked = [];
+  let cancels = 0;
+  const calls = fakeSite({
+    CancelEvent: (init) => {
+      cancels++;
+      return typeof reply === "function" ? reply(init) : reply;
+    },
+    getContactEvents: (init) => {
+      asked.push(askedMonth(init));
+      const body = cancels ? after : before;
+      return typeof body === "function" ? body(init) : body;
+    },
+  });
+  return { asked, calls, cancels: () => cancels };
+}
+/** Runs a cancel against the site and checks the request went out exactly once. */
+async function cancelOnce(routes) {
+  const site = cancelSite(routes);
+  try {
+    return await api.cancelBooking(BOOKING);
+  } finally {
+    assert.equal(site.cancels(), 1, "CancelEvent is sent once");
+  }
+}
+const assertUnknown = (result, note) => {
+  assert.deepEqual([result.cancelled, result.outcomeUnknown, result.bookingId], [null, true, BOOKING], note);
+  assert.match(result.message, /yachtime_my_bookings/);
+};
+const GONE = "<div>none</div>";
+const UNCLEAR = [{ success: false }, {}, status(500, `{"success":true}`), "<html>oops</html>", timedOut, { error: "<b>no</b>" }];
+
+test("a booking still listed is never reported as cancelled, whatever the cancel replied", async () => {
+  for (const [i, reply] of UNCLEAR.entries()) assertUnknown(await cancelOnce({ reply }), `reply ${i}`);
+  assert.equal((await cancelOnce({ reply: { error: "<b>too late</b>" } })).siteMessage, "too late");
+  assert.ok(!("siteMessage" in (await cancelOnce({ reply: {} }))));
+  await assert.rejects(cancelOnce({ reply: { goLogin: true } }), { notLoggedIn: true, message: /not confirmed.*yachtime_my_bookings/ });
+  await assert.rejects(cancelOnce({ reply: status(401, ""), after: GONE }), { notLoggedIn: true, message: /not confirmed/ });
+});
+
+test("a fresh list without the booking means cancelled, whatever the cancel replied", async () => {
+  for (const reply of UNCLEAR) assert.deepEqual(await cancelOnce({ reply, after: GONE }), { cancelled: true, bookingId: BOOKING });
+});
+
+test("a list that cannot be trusted after the cancel leaves the outcome unknown", async () => {
+  const unreadable = [
+    status(500, GONE), {}, "", "  \n", `<!DOCTYPE html><p>none</p>`, `<html><body>none</body></html>`, "<div>שגיאה</div>",
+    `<div data-event="${BOOKING.toUpperCase()}">new markup</div>`, timedOut,
+  ];
+  for (const [i, after] of unreadable.entries()) assertUnknown(await cancelOnce({ after }), `list ${i}`);
+  assertUnknown(await cancelOnce({ reply: timedOut, after: timedOut }));
+});
+
+test("the other bookings must still be listed for the cancelled one to count as gone", async () => {
+  const two = row(BOOKING) + row(OTHER);
+  assertUnknown(await cancelOnce({ before: two, after: GONE }));
+  assert.equal((await cancelOnce({ before: two, after: row(OTHER) })).cancelled, true);
+});
+
+test("signed out when reading the list back is reported as signed out", async () => {
+  for (const after of [{ goLogin: true }, status(401, "")]) {
+    await assert.rejects(cancelOnce({ after }), { notLoggedIn: true, message: /may have worked.*yachtime_my_bookings/ });
+  }
+});
+
+test("no cancel is sent for an unlisted booking, an unreadable list or a bad id", async () => {
+  for (const before of [GONE, {}, { goLogin: true }, status(500, GONE), timedOut]) {
+    const site = cancelSite({ before });
+    await assert.rejects(api.cancelBooking(BOOKING));
+    assert.equal(site.cancels(), 0);
+  }
+  const site = cancelSite();
+  await assert.rejects(api.cancelBooking("../x"), /Invalid bookingId/);
+  assert.equal(site.calls.length, 0);
+});
+
+test("a cancel further ahead reads that month again", async () => {
+  const site = cancelSite({ after: GONE });
+  assert.equal((await api.cancelBooking(BOOKING, { year: 2099, month: 4 })).cancelled, true);
+  assert.deepEqual(site.asked, ["2099-04", "2099-04"]);
+});
+
+test("the first cancel call only previews, and the code is tied to the month given", async () => {
+  process.env.YACHTIME_ALLOW_BOOKING = "1";
+  const run = (args) =>
+    confirmed("yachtime_cancel_booking", args, cancelPreview, ({ bookingId, year, month }) => api.cancelBooking(bookingId, { year, month }));
+  const args = { bookingId: BOOKING, year: 2099, month: 4 };
+  const site = cancelSite({ after: GONE });
+
+  const first = await run(args);
+  assert.deepEqual(first.preview, { action: "cancel", bookingId: BOOKING, booking: "07.01 Private sail Seagull" });
+  await assert.rejects(run({ ...args, month: 5, confirmation: first.confirmation }), /different arguments/);
+  assert.equal(site.cancels(), 0);
+
+  const second = await run(args);
+  assert.equal((await run({ ...args, confirmation: second.confirmation })).cancelled, true);
+  assert.equal(site.cancels(), 1);
+});
+
 test("booking and cancelling need the switch, then a preview, then its one-time code", async () => {
   const done = [];
   const run = (args, tool = "book") => confirmed(tool, args, async (a) => ({ would: a }), async (a) => (done.push(a), { done: true }));
