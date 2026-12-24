@@ -7,8 +7,9 @@ const inputVal = (html, id) => {
   return m ? (m[0].match(/\bvalue="([^"]*)"/i)?.[1] ?? "") : "";
 };
 
-// The list reads answer with fragments, so a whole document with nothing to parse is some other page.
-const isDocument = (html) => /<html[\s>]/i.test(html);
+// The list reads answer with HTML fragments, so a whole document or a body that is not markup, with nothing
+// to parse, is some other answer.
+const isNotFragment = (body) => /<html[\s>]/i.test(body) || !body.trim().startsWith("<");
 const unexpectedPage = (what) => new Error(`YachTime answered with an unexpected page, so ${what} could not be read`);
 
 export async function listServices() {
@@ -23,7 +24,7 @@ export async function listServices() {
     durationMinutes: Number(attr(t, "s-duration")),
     price: Number(attr(t, "prc")),
   }));
-  if (!services.length && isDocument(r.text)) throw unexpectedPage("the services");
+  if (!services.length && isNotFragment(r.text)) throw unexpectedPage("the services");
   return services;
 }
 
@@ -113,7 +114,7 @@ export async function myBookings(year, month) {
   const text = clean(r.text);
   if (/שגיאה/.test(text.slice(0, 80))) throw new Error("Site returned an error for that month");
   const bookings = parseBookingsHtml(r.text);
-  if (!bookings.length && isDocument(r.text)) throw unexpectedPage("the bookings");
+  if (!bookings.length && isNotFragment(r.text)) throw unexpectedPage("the bookings");
   return { year, month, bookings, rawText: bookings.length ? undefined : text };
 }
 

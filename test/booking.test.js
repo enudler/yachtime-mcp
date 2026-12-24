@@ -280,3 +280,16 @@ test("a real empty answer is still empty", async () => {
   fakeSite({ GetTimeSelection: `<div id="noSlots"></div>` });
   assert.equal((await api.listAvailability("svc1", "2027-01-07")).noSlots, true);
 });
+
+test("a 200 with an empty, plain text or JSON body is an error, not an empty list", async () => {
+  for (const body of ["", "Service Unavailable", JSON.stringify({ goLogin: true })]) {
+    fakeSite({ getServices: body, getContactEvents: body });
+    await assert.rejects(api.listServices(), /unexpected page/, JSON.stringify(body));
+    await assert.rejects(api.myBookings(2027, 1), /unexpected page/, JSON.stringify(body));
+  }
+});
+
+test("an empty month that starts with a style block stays an empty list", async () => {
+  fakeSite({ getContactEvents: "<style>.eventItem { margin: 0 }</style>\n<div>none</div>" });
+  assert.deepEqual((await api.myBookings(2027, 1)).bookings, []);
+});
