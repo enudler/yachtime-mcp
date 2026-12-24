@@ -402,3 +402,106 @@ test("booking and cancelling need the switch, then a preview, then its one-time 
   }
   assert.equal(done.length, 1);
 });
+
+const down = (status = 503, body = "") => () => new Response(body, { status });
+const notAnswering = /YachTime is not answering \(HTTP 503\)/;
+const someId = "00000000-0000-4000-8000-000000000001";
+
+test("an outage is an error, not an empty list or a missing id", async () => {
+  fakeSite({ "/": down() });
+  for (const read of [
+    () => api.listServices(),
+    () => api.listAvailability("svc1", "2027-01-07"),
+    () => api.myBookings(2027, 1),
+    () => bookingPreview(slot),
+    () => cancelPreview({ bookingId: someId }),
+    () => api.cancelBooking(someId),
+  ]) {
+    await assert.rejects(read(), notAnswering);
+  }
+
+  fakeSite({ getServices: SERVICES, GetTimeSelection: down() });
+  await assert.rejects(bookingPreview(slot), notAnswering);
+
+  let months = 0;
+  fakeSite({ getContactEvents: () => (++months === 1 ? EMPTY_MONTH : new Response("", { status: 503 })) });
+  await assert.rejects(cancelPreview({ bookingId: someId }), notAnswering);
+  assert.equal(months, 2);
+
+  fakeSite({ getServices: down(404) });
+  await assert.rejects(api.listServices(), /YachTime is not answering \(HTTP 404\)/);
+  for (const status of [401, 403]) {
+    fakeSite({ getServices: down(status) });
+    await assert.rejects(api.listServices(), /Not logged in/);
+  }
+});
+
+test("a 503 at the booking or pay step is unknown and keeps the hold", async () => {
+  // The body of a failed reply is not read as a refusal.
+  for (const body of ["", JSON.stringify({ error: "declined" })]) {
+    fakeSite({ GetSiteBookingFields: FIELDS, BookEvent: down(503, body) });
+    const booked = await api.bookSailing(slot);
+    assert.deepEqual([booked.booked, booked.outcomeUnknown], [null, true]);
+
+    const calls = fakeSite({ GetSiteBookingFields: FIELDS, BookEvent: { order: 84 }, "/Sum/84": item("ec1", true), GoPay: down(503, body), RemoveEvents: {} });
+    const paid = await api.bookSailing(slot);
+    assert.deepEqual([paid.booked, paid.outcomeUnknown, paid.orderId], [null, true, "84"]);
+    assert.ok(!calls.some((p) => p.includes("RemoveEvents")));
+  }
+});
+
+test("a 503 before the booking or pay step fails without sending it", async () => {
+  let calls = fakeSite({ GetSiteBookingFields: down() });
+  await assert.rejects(api.bookSailing(slot), notAnswering);
+  assert.ok(!calls.some((p) => p.includes("BookEvent")));
+
+  calls = fakeSite({ GetSiteBookingFields: FIELDS, BookEvent: { order: 85 }, "/Sum/85": down() });
+  await assert.rejects(api.bookSailing(slot), /order 85.*HTTP 503/);
+  assert.ok(!calls.some((p) => p.includes("GoPay")));
+});
+
+test("a 200 that is not the expected page is an error, not an empty list", async () => {
+  const page = "<html>oops</html>";
+  fakeSite({ getServices: page, GetTimeSelection: page, getContactEvents: page });
+  for (const read of [
+    () => api.listServices(),
+    () => api.listAvailability("svc1", "2027-01-07"),
+    () => bookingPreview(slot),
+  ]) {
+    await assert.rejects(read(), /unexpected page/);
+  }
+  for (const read of [() => api.myBookings(2027, 1), () => cancelPreview({ bookingId: someId })]) {
+    await assert.rejects(read(), /Could not read the bookings list/);
+  }
+
+  fakeSite({ GetTimeSelection: "<div>none</div>" });
+  await assert.rejects(api.listAvailability("svc1", "2027-01-07"), /unexpected page/);
+});
+
+test("a real empty answer is still empty", async () => {
+  fakeSite({ getServices: "<div>none</div>", getContactEvents: EMPTY_MONTH });
+  assert.deepEqual(await api.listServices(), []);
+  assert.deepEqual((await api.myBookings(2027, 1)).bookings, []);
+
+  fakeSite({ GetTimeSelection: `<input id="timePVsDate" value="01/07/2027">` });
+  const open = await api.listAvailability("svc1", "2027-01-07");
+  assert.deepEqual([open.events, open.slots], [[], []]);
+
+  fakeSite({ GetTimeSelection: `<div id="noSlots"></div>` });
+  assert.equal((await api.listAvailability("svc1", "2027-01-07")).noSlots, true);
+});
+
+test("a 200 with an empty, plain text or JSON body is an error, not an empty list", async () => {
+  for (const body of ["", "Service Unavailable", JSON.stringify({ goLogin: true })]) {
+    fakeSite({ getServices: body, getContactEvents: body });
+    await assert.rejects(api.listServices(), /unexpected page/, JSON.stringify(body));
+    // A JSON sign-in request is reported as signed out.
+    const bookingsError = body.includes("goLogin") ? /Not logged in/ : /Could not read the bookings list/;
+    await assert.rejects(api.myBookings(2027, 1), bookingsError, JSON.stringify(body));
+  }
+});
+
+test("an empty month that starts with a style block stays an empty list", async () => {
+  fakeSite({ getContactEvents: `<style>.eventItem { margin: 0 }</style>\n${EMPTY_MONTH}` });
+  assert.deepEqual((await api.myBookings(2027, 1)).bookings, []);
+});

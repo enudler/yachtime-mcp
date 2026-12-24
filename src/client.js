@@ -142,6 +142,7 @@ export const notSignedInError = () =>
 
 function checkAuth(r) {
   if (/\/Login\b/i.test(r.url) || r.status === 401 || r.status === 403) throw notSignedInError();
+  if (r.status >= 400) throw new Error(`YachTime is not answering (HTTP ${r.status})`);
   return r;
 }
 export const get = async (p) => checkAuth(await http("GET", p));
