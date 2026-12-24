@@ -1,4 +1,4 @@
-import { BASE, SITE_GUID, SITE_ID as SITE, get, post, stripHtml } from "./client.js";
+import { BASE, SITE_GUID, SITE_ID as SITE, get, notSignedInError, post, stripHtml } from "./client.js";
 
 const clean = (html) => stripHtml(html.replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<script[\s\S]*?<\/script>/gi, " "));
 const attr = (tag, name) => (tag.match(new RegExp(`\\s${name}="([^"]*)"`, "i")) || [])[1];
@@ -100,13 +100,24 @@ export function parseBookingsHtml(html) {
   return items;
 }
 
+/** One month's list as the site sent it. Anything that is not a list throws, so a failure never reads as "no bookings". */
+async function readBookings(year, month) {
+  const r = await post(`/${SITE}/getContactEvents`, { siteID: SITE, ctati: "", year, month });
+  let json;
+  try {
+    json = JSON.parse(r.text);
+  } catch {}
+  if (json?.goLogin !== undefined) throw notSignedInError();
+  if (r.status !== 200) throw new Error(`Could not read the bookings list (HTTP ${r.status})`);
+  if (json !== undefined) throw new Error("Could not read the bookings list: the site did not send a list");
+  if (/שגיאה/.test(clean(r.text).slice(0, 80))) throw new Error("Site returned an error for that month");
+  return { html: r.text, bookings: parseBookingsHtml(r.text) };
+}
+
 /** My bookings for a month. month is 1-12 */
 export async function myBookings(year, month) {
-  const r = await post(`/${SITE}/getContactEvents`, { siteID: SITE, ctati: "", year, month });
-  const text = clean(r.text);
-  if (/שגיאה/.test(text.slice(0, 80))) throw new Error("Site returned an error for that month");
-  const bookings = parseBookingsHtml(r.text);
-  return { year, month, bookings, rawText: bookings.length ? undefined : text };
+  const { html, bookings } = await readBookings(year, month);
+  return { year, month, bookings, rawText: bookings.length ? undefined : clean(html) };
 }
 
 /** Cancel a booking by its bookingId (from yachtime_my_bookings). */

@@ -25,6 +25,7 @@ function fakeSite(routes) {
     const key = Object.keys(routes).find((k) => pathname.includes(k));
     if (!key) throw new Error(`unexpected request to ${pathname}`);
     const body = typeof routes[key] === "function" ? routes[key](init) : routes[key];
+    if (body instanceof Response) return body;
     return new Response(typeof body === "string" ? body : JSON.stringify(body), { headers: { "content-type": "text/html" } });
   };
   return calls;
@@ -141,6 +142,22 @@ test("the cancel preview shows the booking, and fails when the id is not one of 
 
   fakeSite({ getContactEvents: "<div>none</div>" });
   await assert.rejects(cancelPreview({ bookingId: "00000000-0000-4000-8000-00000000dead" }), /No booking with this id/);
+});
+
+const timedOut = () => { throw new DOMException("The operation timed out", "TimeoutError"); };
+const status = (code, body) => () => new Response(body, { status: code });
+
+test("a bookings list that cannot be read is an error, never an empty month", async () => {
+  const failures = [status(500, "<div>none</div>"), status(500, `{"success":false}`), {}, { success: false }, "<div>שגיאה</div>", timedOut];
+  for (const reply of failures) {
+    fakeSite({ getContactEvents: reply });
+    await assert.rejects(api.myBookings(2027, 1), undefined, String(JSON.stringify(reply) ?? reply));
+  }
+  fakeSite({ getContactEvents: { goLogin: true } });
+  await assert.rejects(api.myBookings(2027, 1), { notLoggedIn: true });
+
+  fakeSite({ getContactEvents: "<div>none</div>" });
+  assert.deepEqual((await api.myBookings(2027, 1)).bookings, []);
 });
 
 test("booking and cancelling need the switch, then a preview, then its one-time code", async () => {

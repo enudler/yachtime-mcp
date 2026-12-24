@@ -131,16 +131,17 @@ async function http(method, urlPath, { form, headers = {} } = {}) {
   throw new Error("Too many redirects");
 }
 
+export const notSignedInError = () =>
+  Object.assign(
+    new Error(
+      "Not logged in or session expired. Re-authenticate via OAuth, or call yachtime_request_login_code " +
+        "then yachtime_verify_login_code with the code you receive.",
+    ),
+    { notLoggedIn: true },
+  );
+
 function checkAuth(r) {
-  if (/\/Login\b/i.test(r.url) || r.status === 401 || r.status === 403) {
-    throw Object.assign(
-      new Error(
-        "Not logged in or session expired. Re-authenticate via OAuth, or call yachtime_request_login_code " +
-          "then yachtime_verify_login_code with the code you receive.",
-      ),
-      { notLoggedIn: true },
-    );
-  }
+  if (/\/Login\b/i.test(r.url) || r.status === 401 || r.status === 403) throw notSignedInError();
   return r;
 }
 export const get = async (p) => checkAuth(await http("GET", p));
